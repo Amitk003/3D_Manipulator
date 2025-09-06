@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Hand Manipulator</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: #000;
+            font-family: Arial, sans-serif;
+            overflow: hidden;
+        }
+        #container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+        #video {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1);
+        }
+        #canvas3d {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+        }
+        #handCanvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            transform: scaleX(-1);
+        }
+        .controls {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .btn {
+            background: rgba(255,255,255,0.2);
+            color: white;
+            border: none;
+            padding: 8px 12px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 12px;
+        }
+        .btn.active {
+            background: rgba(255,255,255,0.5);
+        }
+        .guide-panel {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            background: rgba(0,0,0,0.8);
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 12px;
+            max-width: 250px;
+        }
+        .status {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            color: white;
+            background: rgba(0,0,0,0.7);
+            padding: 10px;
+            border-radius: 5px;
+            font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <video id="video" autoplay muted></video>
+        <canvas id="canvas3d"></canvas>
+        <canvas id="handCanvas"></canvas>
+        
+        <div class="guide-panel">
+            <h3 style="margin: 0 0 8px 0; color: #4CAF50;">Hand Gestures</h3>
+            <div><strong>✋ Open Hand:</strong> Move objects</div>
+            <div><strong>✊ Fist:</strong> Grab & move in 3D</div>
+            <div><strong>👌 Pinch:</strong> Precise resize</div>
+            <div><strong>☝️ Point:</strong> Rotate objects</div>
+            <div><strong>✌️ Peace:</strong> Change colors</div>
+            <div><strong>🤟 Rock:</strong> Spin objects</div>
+            <div style="margin-top: 6px; color: #FF69B4;">
+                <strong>✊✊ Two Hands:</strong><br>
+                • Both fists = scale<br>
+                • Fist + Open = rotate<br>
+                • Both peace = rainbow mode
+            </div>
+            <div style="margin-top: 6px; color: #00FFFF;">
+                <strong>Advanced:</strong><br>
+                • Thumbs up = depth forward<br>
+                • Thumbs down = depth back<br>
+                • Wave = reset position
+            </div>
+        </div>
+        
+        <div class="controls">
+            <button class="btn active" data-shape="cube">📦 Cube</button>
+            <button class="btn" data-shape="sphere">⚽ Sphere</button>
+            <button class="btn" data-shape="cylinder">🥫 Cylinder</button>
+            <button class="btn" data-shape="pyramid">🔺 Pyramid</button>
+            <button class="btn" data-shape="torus">🍩 Torus</button>
+            <button class="btn" data-shape="cone">🍦 Cone</button>
+        </div>
+        
+        <div class="status" id="status">Loading...</div>
+    </div>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+        }
+    }
+    </script>
+    
+    <script type="module">
+        import * as THREE from 'three';
+        
+        class HandGesture3D {
+            constructor() {
+                this.video = document.getElementById('video');
+                this.canvas3d = document.getElementById('canvas3d');
+                this.handCanvas = document.getElementById('handCanvas');
+                this.handCtx = this.handCanvas.getContext('2d');
+                this.status = document.getElementById('status');
+                
+                this.scene = null;
+                this.camera = null;
+                this.renderer = null;
+                this.currentObject = null;
+                this.objects = {};
+                
+                this.hands = null;
+                this.handResults = null;
+                this.isGrabbing = false;
+                this.handPosition = { x: 0, y: 0, z: 0 };
+                this.gestureState = 'none';
+                this.leftHand = null;
+                this.rightHand = null;
+                this.bothHandsClosed = false;
+                this.handDistance = 0;
+                this.baseScale = 1;
+                this.rotationSpeed = 0;
+                this.colorCycleTime = 0;
+                this.rainbowMode = false;
+                this.lastGesture = 'none';
+                this.gestureStartTime = 0;
+                this.depthOffset = 0;
+                
+                this.init();
+            }
+            
+            async init() {
+                try {
+                    this.status.textContent = 'Setting up 3D scene...';
+                    this.setup3D();
+                    this.createObjects();
+                    this.setupEvents();
+                    
+                    this.status.textContent = 'Loading hand tracking...';
+                    await this.loadMediaPipe();
+                    
+                    this.status.textContent = 'Starting camera...';
+                    await this.startCamera();
+                    
+                    this.animate();
+                } catch (error) {
+                    console.error('Init error:', error);
+                    this.status.textContent = 'Error: ' + error.message;
+                }
+            }
+            
+            setup3D() {
+                this.scene = new THREE.Scene();
+                
+                this.camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+                this.camera.position.z = 5;
+                
+                this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas3d, alpha: true });
+                this.renderer.setSize(window.innerWidth, window.innerHeight);
+                this.renderer.setClearColor(0x000000, 0);
+                
+                const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+                this.scene.add(ambientLight);
+                
+                const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+                directionalLight.position.set(1, 1, 1);
+                this.scene.add(directionalLight);
+            }
+            
+            createObjects() {
+                this.objects.cube = new THREE.Mesh(
+                    new THREE.BoxGeometry(1, 1, 1),
+                    new THREE.MeshPhongMaterial({ color: 0xff4444 })
+                );
+                
+                this.objects.sphere = new THREE.Mesh(
+                    new THREE.SphereGeometry(0.7, 32, 16),
+                    new THREE.MeshPhongMaterial({ color: 0x44ff44 })
+                );
+                
+                this.objects.cylinder = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.5, 0.5, 1.5, 32),
+                    new THREE.MeshPhongMaterial({ color: 0x4444ff })
+                );
+                
+                this.objects.pyramid = new THREE.Mesh(
+                    new THREE.ConeGeometry(0.7, 1.5, 4),
+                    new THREE.MeshPhongMaterial({ color: 0xff44ff })
+                );
+                
+                this.objects.torus = new THREE.Mesh(
+                    new THREE.TorusGeometry(0.6, 0.3, 16, 100),
+                    new THREE.MeshPhongMaterial({ color: 0xffff44 })
+                );
+                
+                this.objects.cone = new THREE.Mesh(
+                    new THREE.ConeGeometry(0.6, 1.2, 32),
+                    new THREE.MeshPhongMaterial({ color: 0x44ffff })
+                );
+                
+                this.currentObject = this.objects.cube;
+                this.scene.add(this.currentObject);
+            }
+            
+            async loadMediaPipe() {
+                // Load MediaPipe scripts dynamically
+                await this.loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js');
+                await this.loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js');
+                await this.loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js');
+                await this.loadScript('https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js');
+                
+                this.hands = new window.Hands({
+                    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+                });
+                
+                this.hands.setOptions({
+                    maxNumHands: 2,
+                    modelComplexity: 1,
+                    minDetectionConfidence: 0.5,
+                    minTrackingConfidence: 0.5
+                });
+                
+                this.hands.onResults((results) => {
+                    this.processHandGestures(results);
+                    this.drawHandSkeleton(results);
+                });
+            }
+            
+            loadScript(src) {
+                return new Promise((resolve, reject) => {
+                    const script = document.createElement('script');
+                    script.src = src;
+                    script.onload = resolve;
+                    script.onerror = reject;
+                    document.head.appendChild(script);
+                });
+            }
+            
+            async startCamera() {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: 1280, height: 720, facingMode: 'user' }
+                });
+                this.video.srcObject = stream;
+                
+                const camera = new window.Camera(this.video, {
+                    onFrame: async () => {
+                        await this.hands.send({ image: this.video });
+                    },
+                    width: 1280,
+                    height: 720
+                });
+                camera.start();
+                
+                this.status.textContent = 'Hand tracking active - show both hands!';
+            }
+            
+            processHandGestures(results) {
+                if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+                    this.gestureState = 'none';
+                    this.isGrabbing = false;
+                    this.bothHandsClosed = false;
+                    this.leftHand = null;
+                    this.rightHand = null;
+                    return;
+                }
+                
+                this.leftHand = null;
+                this.rightHand = null;
+                
+                for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                    const landmarks = results.multiHandLandmarks[i];
+                    const handedness = results.multiHandedness[i].label;
+                    
+                    if (handedness === 'Left') {
+                        this.leftHand = landmarks;
+                    } else {
+                        this.rightHand = landmarks;
+                    }
+                }
+                
+                // Two-hand scaling
+                if (this.leftHand && this.rightHand) {
+                    const leftGesture = this.detectGesture(this.leftHand);
+                    const rightGesture = this.detectGesture(this.rightHand);
+                    
+                    if (leftGesture === 'fist' && rightGesture === 'fist') {
+                        if (!this.bothHandsClosed) {
+                            this.bothHandsClosed = true;
+                            this.baseScale = this.currentObject.scale.x;
+                        }
+                        
+                        const leftPalm = this.leftHand[9];
+                        const rightPalm = this.rightHand[9];
+                        this.handDistance = Math.sqrt(
+                            Math.pow(leftPalm.x - rightPalm.x, 2) + 
+                            Math.pow(leftPalm.y - rightPalm.y, 2)
+                        );
+                        
+                        const newScale = Math.max(0.2, Math.min(3, this.handDistance * 4));
+                        if (this.currentObject) {
+                            this.currentObject.scale.setScalar(newScale);
+                            this.currentObject.material.color.setHex(0xffff00);
+                        }
+                        
+                        this.gestureState = 'two-hand-scale';
+                        return;
+                    } else {
+                        this.bothHandsClosed = false;
+                    }
+                }
+                
+                // Single hand control
+                const primaryHand = this.rightHand || this.leftHand || results.multiHandLandmarks[0];
+                const palmCenter = primaryHand[9];
+                this.handPosition = {
+                    x: -(palmCenter.x - 0.5) * 8,
+                    y: -(palmCenter.y - 0.5) * 6,
+                    z: palmCenter.z * 2
+                };
+                
+                const gesture = this.detectGesture(primaryHand);
+                this.gestureState = gesture;
+                
+                switch (gesture) {
+                    case 'fist':
+                        this.isGrabbing = true;
+                        if (this.currentObject) {
+                            this.currentObject.material.color.setHex(0xffffff);
+                        }
+                        break;
+                        
+                    case 'pinch':
+                        this.isGrabbing = true;
+                        const thumbTip = primaryHand[4];
+                        const indexTip = primaryHand[8];
+                        const distance = Math.sqrt(
+                            Math.pow(thumbTip.x - indexTip.x, 2) + 
+                            Math.pow(thumbTip.y - indexTip.y, 2)
+                        );
+                        const scale = Math.max(0.3, Math.min(2.5, distance * 5));
+                        if (this.currentObject) {
+                            this.currentObject.scale.setScalar(scale);
+                            this.currentObject.material.color.setHex(0xff00ff);
+                        }
+                        break;
+                        
+                    case 'peace':
+                        // Color cycling
+                        this.colorCycleTime += 0.2;
+                        if (this.currentObject) {
+                            const hue = (this.colorCycleTime * 0.1) % 1;
+                            const color = new THREE.Color().setHSL(hue, 1, 0.5);
+                            this.currentObject.material.color = color;
+                        }
+                        break;
+                        
+                    case 'point':
+                        // Rotate based on finger direction
+                        if (this.currentObject) {
+                            this.currentObject.rotation.y += 0.05;
+                            this.currentObject.material.color.setHex(0x00ff00);
+                        }
+                        break;
+                        
+                    case 'rock':
+                        // Spin rapidly
+                        if (this.currentObject) {
+                            this.rotationSpeed = 0.2;
+                            this.currentObject.material.color.setHex(0xff8000);
+                        }
+                        break;
+                        
+                    case 'thumbs_up':
+                        // Move forward in depth
+                        this.depthOffset = Math.min(2, this.depthOffset + 0.05);
+                        if (this.currentObject) {
+                            this.currentObject.position.z = this.depthOffset;
+                            this.currentObject.material.color.setHex(0x00ff80);
+                        }
+                        break;
+                        
+                    case 'wave':
+                        // Reset everything
+                        if (this.currentObject) {
+                            this.currentObject.position.set(0, 0, 0);
+                            this.currentObject.rotation.set(0, 0, 0);
+                            this.currentObject.scale.setScalar(1);
+                            this.depthOffset = 0;
+                            this.rotationSpeed = 0;
+                            this.resetObjectColor();
+                        }
+                        break;
+                        
+                    default:
+                        this.isGrabbing = false;
+                        if (!this.rainbowMode) {
+                            this.resetObjectColor();
+                        }
+                }
+            }
+            
+            detectGesture(landmarks) {
+                const fingerTips = [4, 8, 12, 16, 20];
+                const fingerPips = [3, 6, 10, 14, 18];
+                
+                let extendedFingers = [];
+                
+                // Check each finger
+                for (let i = 0; i < 5; i++) {
+                    const tip = landmarks[fingerTips[i]];
+                    const pip = landmarks[fingerPips[i]];
+                    
+                    let extended = false;
+                    if (i === 0) { // Thumb
+                        extended = tip.x > pip.x;
+                    } else { // Other fingers
+                        extended = tip.y < pip.y;
+                    }
+                    
+                    if (extended) extendedFingers.push(i);
+                }
+                
+                const numExtended = extendedFingers.length;
+                
+                // Specific gesture patterns
+                if (numExtended === 0) return 'fist';
+                if (numExtended === 1) {
+                    if (extendedFingers[0] === 1) return 'point'; // Index only
+                    if (extendedFingers[0] === 0) return 'thumbs_up'; // Thumb only
+                }
+                if (numExtended === 2) {
+                    if (extendedFingers.includes(1) && extendedFingers.includes(2)) return 'peace'; // Index + Middle
+                    if (extendedFingers.includes(0) && extendedFingers.includes(4)) return 'rock'; // Thumb + Pinky
+                    return 'pinch';
+                }
+                if (numExtended === 3) {
+                    if (extendedFingers.includes(1) && extendedFingers.includes(2) && extendedFingers.includes(3)) return 'three';
+                    return 'partial';
+                }
+                if (numExtended === 4) {
+                    if (!extendedFingers.includes(0)) return 'four'; // All except thumb
+                    return 'wave';
+                }
+                if (numExtended === 5) return 'open';
+                
+                return 'partial';
+            }
+            
+            drawHandSkeleton(results) {
+                this.handCanvas.width = window.innerWidth;
+                this.handCanvas.height = window.innerHeight;
+                this.handCtx.clearRect(0, 0, this.handCanvas.width, this.handCanvas.height);
+                
+                if (results.multiHandLandmarks) {
+                    for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                        const landmarks = results.multiHandLandmarks[i];
+                        const handedness = results.multiHandedness[i].label;
+                        
+                        const isLeft = handedness === 'Left';
+                        this.handCtx.strokeStyle = isLeft ? '#00FF00' : '#0080FF';
+                        this.handCtx.lineWidth = 2;
+                        
+                        const connections = [
+                            [0,1],[1,2],[2,3],[3,4],
+                            [0,5],[5,6],[6,7],[7,8],
+                            [0,9],[9,10],[10,11],[11,12],
+                            [0,13],[13,14],[14,15],[15,16],
+                            [0,17],[17,18],[18,19],[19,20],
+                            [5,9],[9,13],[13,17]
+                        ];
+                        
+                        this.handCtx.beginPath();
+                        for (const [start, end] of connections) {
+                            const startPoint = landmarks[start];
+                            const endPoint = landmarks[end];
+                            this.handCtx.moveTo(startPoint.x * this.handCanvas.width, startPoint.y * this.handCanvas.height);
+                            this.handCtx.lineTo(endPoint.x * this.handCanvas.width, endPoint.y * this.handCanvas.height);
+                        }
+                        this.handCtx.stroke();
+                        
+                        this.handCtx.fillStyle = isLeft ? '#FF0000' : '#FF8000';
+                        for (const landmark of landmarks) {
+                            this.handCtx.beginPath();
+                            this.handCtx.arc(
+                                landmark.x * this.handCanvas.width,
+                                landmark.y * this.handCanvas.height,
+                                3, 0, 2 * Math.PI
+                            );
+                            this.handCtx.fill();
+                        }
+                        
+                        this.handCtx.fillStyle = '#FFFF00';
+                        this.handCtx.font = '16px Arial';
+                        this.handCtx.fillText(
+                            handedness,
+                            landmarks[0].x * this.handCanvas.width,
+                            landmarks[0].y * this.handCanvas.height - 30
+                        );
+                    }
+                    
+                    this.handCtx.fillStyle = '#FFFF00';
+                    this.handCtx.font = '18px Arial';
+                    this.handCtx.fillText(`Gesture: ${this.gestureState}`, 20, 50);
+                    
+                    if (this.bothHandsClosed) {
+                        this.handCtx.fillStyle = '#FF00FF';
+                        this.handCtx.fillText(`Scaling: ${this.handDistance.toFixed(2)}`, 20, 75);
+                    }
+                    
+                    if (this.rainbowMode) {
+                        this.handCtx.fillStyle = '#FF69B4';
+                        this.handCtx.fillText('🌈 RAINBOW MODE', 20, 100);
+                    }
+                    
+                    if (Math.abs(this.depthOffset) > 0.1) {
+                        this.handCtx.fillStyle = '#00FFFF';
+                        this.handCtx.fillText(`Depth: ${this.depthOffset.toFixed(1)}`, 20, 125);
+                    }
+                    
+                    if (this.rotationSpeed > 0.05) {
+                        this.handCtx.fillStyle = '#FFA500';
+                        this.handCtx.fillText('🌀 SPINNING', 20, 150);
+                    }
+                }
+            }
+            
+            setupEvents() {
+                document.querySelectorAll('.btn').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        document.querySelectorAll('.btn').forEach(b => b.classList.remove('active'));
+                        btn.classList.add('active');
+                        this.switchShape(btn.dataset.shape);
+                    });
+                });
+                
+                window.addEventListener('resize', () => {
+                    this.camera.aspect = window.innerWidth / window.innerHeight;
+                    this.camera.updateProjectionMatrix();
+                    this.renderer.setSize(window.innerWidth, window.innerHeight);
+                });
+            }
+            
+            switchShape(shape) {
+                if (this.currentObject) {
+                    this.scene.remove(this.currentObject);
+                }
+                this.currentObject = this.objects[shape];
+                this.scene.add(this.currentObject);
+                this.resetObjectColor();
+            }
+            
+            resetObjectColor() {
+                const colors = { 
+                    cube: 0xff4444, sphere: 0x44ff44, cylinder: 0x4444ff,
+                    pyramid: 0xff44ff, torus: 0xffff44, cone: 0x44ffff
+                };
+                const shape = Object.keys(this.objects).find(key => this.objects[key] === this.currentObject);
+                if (shape && colors[shape]) {
+                    this.currentObject.material.color.setHex(colors[shape]);
+                }
+            }
+            
+            animate() {
+                requestAnimationFrame(() => this.animate());
+                
+                if (this.currentObject) {
+                    // Handle rainbow mode
+                    if (this.rainbowMode) {
+                        this.colorCycleTime += 0.05;
+                        const hue = (this.colorCycleTime * 0.3) % 1;
+                        const color = new THREE.Color().setHSL(hue, 1, 0.6);
+                        this.currentObject.material.color = color;
+                    }
+                    
+                    // Apply rotation speed
+                    if (this.rotationSpeed > 0) {
+                        this.currentObject.rotation.x += this.rotationSpeed;
+                        this.currentObject.rotation.y += this.rotationSpeed;
+                        this.rotationSpeed *= 0.98; // Gradual slowdown
+                    }
+                    
+                    // Hand position tracking
+                    if (this.gestureState !== 'none') {
+                        this.currentObject.position.x += (this.handPosition.x - this.currentObject.position.x) * 0.1;
+                        this.currentObject.position.y += (this.handPosition.y - this.currentObject.position.y) * 0.1;
+                    }
+                    
+                    // Default rotation when not grabbing
+                    if (!this.isGrabbing && this.rotationSpeed < 0.01) {
+                        this.currentObject.rotation.x += 0.005;
+                        this.currentObject.rotation.y += 0.005;
+                    }
+                }
+                
+                this.renderer.render(this.scene, this.camera);
+            }
+        }
+        
+        window.addEventListener('load', () => {
+            new HandGesture3D();
+        });
+    </script>
+</body>
+</html>
